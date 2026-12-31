@@ -52,6 +52,8 @@ Tree() = Tree(Dict{Int, Branch}(), Dict{Int, Round}(), Dict{Int, String}(), Dict
 
 isjump(st) = st isa Core.GotoNode || st isa Core.GotoIfNot
 aim(st) = st isa Core.GotoNode ? st.label : st.dest
+# Does Julia know that none of these statements is ever reached? It wraps each in a `Core.Const`.
+unreached(code, range) = all(k -> code[k] isa Core.Const, range)
 
 function claim!(tree::Tree, sc::Scope, i, role::Symbol)
     haskey(tree.claimed, i) && tree.claimed[i] !== role &&
@@ -167,6 +169,13 @@ function recover!(tree::Tree, sc::Scope, lo::Int, hi::Int, loops, onward::Int; e
             i += 1
         elseif code[i] isa Core.GotoIfNot
             i = branch!(tree, sc, i, hi, loops, onward)
+        elseif code[i] isa Core.GotoNode && code[i].label > i && !any(code[i].label in l for l in loops) && unreached(code, i+1:code[i].label-1) &&
+               (code[i].label <= hi || place(tree, sc, code[i].label) == onward)
+            # A jump over nothing but code Julia knows is never reached, as the `else` of
+            # `if on || a … else … end` is, with `on` a constant: falling through gets to the same place.
+            push!(sc.skipped, i)
+            claim!(tree, sc, i, :join)
+            i += 1
         elseif code[i] isa Core.GotoNode
             tree.exits[i] = leave(tree, sc, i, code[i].label, loops)
             claim!(tree, sc, i, Symbol(tree.exits[i]))
@@ -333,6 +342,7 @@ function validate(tree::Tree, sc::Scope)
         isjump(st) && sc.ci.ssavaluetypes[i] !== Union{} || continue
         haskey(tree.claimed, i) ||
             throw(ArgumentError("control flow not recognised at line $(sc.stmtline[i]): a jump that belongs to no `if`, loop, `break` or `continue` the transpiler found (statement $i, to statement $(aim(st)))"))
+        st isa Core.GotoIfNot && i in sc.folded && i in tree.chosen && continue         # a test that always holds never jumps
         t = aim(st)
         for (lo, hi) in tree.regions
             lo < t <= hi && !(lo <= i <= hi) &&

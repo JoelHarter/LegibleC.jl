@@ -704,8 +704,16 @@ function analyze!(sc::Scope)
         st isa Core.GotoIfNot && st.cond isa Core.SSAValue && !(g in looptest) || continue
         t = ci.ssavaluetypes[st.cond.id]
         t isa Core.Const && t.val isa Bool && effectfree(st.cond) || continue
-        push!(sc.skipped, st.cond.id, g)
-        push!(sc.gone, st.cond.id, g)             # and what was computed only for the condition goes with it (below)
+        push!(sc.skipped, st.cond.id)
+        push!(sc.gone, st.cond.id)                # and what was computed only for the condition goes with it (below)
+        # `if a || debug` on a `debug` that is `false`: the body is still reached, from `a`, and
+        # the jump over it is how the condition fails. So it stays a test, whose answer is known.
+        if !t.val && !unreached(code, g+1:st.dest-1)
+            code[g] = Core.GotoIfNot(false, st.dest)
+            continue
+        end
+        push!(sc.skipped, g)
+        push!(sc.gone, g)
         push!(sc.folded, g)
         # The jump over the dead conversion goes with it. Any other jump there is the author's,
         # `x isa Float64 && break`, and stays: it is now what always happens.
@@ -811,7 +819,7 @@ function analyze!(sc::Scope)
         rhs = code[at[1]].args[2]
         rhs isa Core.SSAValue && code[rhs.id] isa Core.SlotNumber || continue
         t = code[rhs.id].id
-        ci.slotnames[s] == ci.slotnames[t] || continue
+        ci.slotnames[s] == ci.slotnames[t] && !isempty(string(ci.slotnames[s])) || continue      # two of Julia's own have no name in common
         sc.names[s] = sc.names[t]
         push!(sc.hidden, s)
         push!(sc.skipped, at[1])
@@ -833,7 +841,8 @@ function analyze!(sc::Scope)
             end
         end
         for v in ci.nargs+1:length(ci.slotnames)
-            get(live, v, 0) == 0 && !(v in sc.hidden) && !any(F -> F.var == v, values(sc.fors)) && haskey(assigned, v) || continue
+            # One of Julia's own too, when it is stored once. Two stores are a choice (`findchoices`).
+            get(live, v, 0) == 0 && (!(v in sc.hidden) || isempty(string(ci.slotnames[v])) && length(get(assigned, v, ())) == 1) && !any(F -> F.var == v, values(sc.fors)) && haskey(assigned, v) || continue
             all(k -> effectfree(code[k].args[2]) && !(code[k].args[2] isa Expr && !(code[k].args[2].head === :call && pure(sc, code[k].args[2]))), assigned[v]) || continue
             # `f(a) = (d = a + 1)` returns the value of its store: a store something uses is no dead store.
             any(k -> any(u -> uses(code[u], k) && !dead(u) && !(u in sc.gone), eachindex(code)), assigned[v]) && continue
