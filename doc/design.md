@@ -58,6 +58,7 @@ transpile time, never C that compiles and does the wrong thing.
 | `transpile.jl` | the `transpile` API, target resolution, the `Program` that spans one output file, the file writer |
 | `c.jl` | the IR walk: `Scope`, `analyze!`, `statement!`, values and temps, constructions, broadcasts, array calls, solves, slices, user calls, `ccall`, structs and tuples |
 | `flow.jl` | finding the loops, rendering conditions inline, and writing the control flow as C; the C blocks, where each variable is declared (`homes`), what it is called (`names!`), and the source's `let`s |
+| `lowering.jl` | the code of Julia 1.14, which lowers a function in another way than 1.13, put into the shapes the rest of the transpiler knows |
 | `tree.jl` | what the jumps of a function mean, recovered whole before any C is written, and the check that the C written from it goes where the lowered code goes |
 | `choice.jl` | `a && b`, `a \|\| b` and `c ? x : y` as values: one C expression where it is used |
 | `term.jl` | an expression until it is written: its parts, the type Julia gives it, the type C computes it in, how far its value can reach, and the one place a cast between the two is decided |

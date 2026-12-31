@@ -225,7 +225,7 @@ end
 # statements are; the line it is made on is the outer function's own.
 function innerlines(mi::Core.MethodInstance, ci::Core.CodeInfo)
     out = UnitRange{Int}[]
-    made = statementlines(mi, length(ci.code))
+    made = statementlines(mi, ci)
     for (k, st) in enumerate(ci.code)
         st isa Expr && st.head === :(=) && st.args[2] isa Expr && st.args[2].head === :new || continue
         T = ci.slottypes[st.args[1].id]
@@ -235,7 +235,7 @@ function innerlines(mi::Core.MethodInstance, ci::Core.CodeInfo)
         for match in Base._methods_by_ftype(Tuple{T, Vararg{Any}}, -1, Base.get_world_counter())
             m = match.method
             inner = try Base.uncompressed_ast(m) catch; continue end
-            at = Int[Base.IRShow.getdebugidx(inner.debuginfo, j)[1] for j in eachindex(inner.code)]
+            at = Int[statementline(m, inner.debuginfo, j) for j in eachindex(inner.code)]
             lo, hi = max(m.line, made[k] + 1), maximum(at; init=Int(m.line))
             lo <= hi && push!(out, lo:hi)
         end

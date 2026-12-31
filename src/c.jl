@@ -201,7 +201,7 @@ function Scope(ci::Core.CodeInfo, mi::Core.MethodInstance, sig, limit::Integer, 
     end
     slotshapes = Dict{Int, Type}(i + 1 => T for (i, T) in enumerate(sig) if isarray(T))
     src = Source(mi.def)
-    stmtline = statementlines(mi, length(ci.code))   # from the IR, so it works without the file
+    stmtline = statementlines(mi, ci)   # from the IR, so it works without the file
     return Scope(ci, names, result, result, false, limit, blocked, 0, Dict{Int, String}(), prog.helpers, prog.headers,
                  Dict{Int, Type}(), slotshapes, Union{}, src, stmtline, src === nothing ? 0 : src.first - 1, copycode,
                  0, Set{Int}(), Set{Int}(), hidden, Set{Int}(), Dict{Int, Any}(), Dict{Int, Any}(), prog,
@@ -212,6 +212,7 @@ function Scope(ci::Core.CodeInfo, mi::Core.MethodInstance, sig, limit::Integer, 
 end
 
 include("flow.jl")
+include("lowering.jl")  # what Julia 1.14 lowers in another way, put into the shapes known here
 include("io.jl")
 include("move.jl")
 include("product.jl")   # how Julia groups a product of several factors: asked, not copied
@@ -288,7 +289,7 @@ function explained(e, mi::Core.MethodInstance, sc)
 end
 
 function compose(name::AbstractString, mi::Core.MethodInstance, sig, prog::Program, templimit::Integer, source::Bool)
-    ci, rettype = only(Base.code_typed_by_type(mi.specTypes; optimize=false))
+    ci, rettype = typed(mi.specTypes)
     # A function that never returns, because every path through it throws, is `_Noreturn void` in C (`finish`).
     rettype = rettype === Union{} ? Nothing : returntype(mi)                # one C type: numbers settled, anything else refused by line
     # The function is walked twice. The first walk is only to learn its C blocks, which
@@ -477,7 +478,7 @@ end
 
 # A function's state, ready to be walked: its types and names settled, its loops found.
 function ready(name, mi::Core.MethodInstance, sig, prog::Program, rettype, templimit, source, first)
-    ci, _ = only(Base.code_typed_by_type(mi.specTypes; optimize=false))
+    ci, _ = typed(mi.specTypes)
     canonical!(ci)
     sc = Scope(ci, mi, sig, templimit, prog, source)
     prog.walking = sc
@@ -618,7 +619,7 @@ function finish(name, mi::Core.MethodInstance, sc::Scope, head, body)
     end
     # Every path through it throws: C11's word for that, so that a caller's `if` that ends in
     # a call to it is known to end there.
-    only(Base.code_typed_by_type(mi.specTypes; optimize=false))[2] === Union{} && (signature = "_Noreturn " * signature)
+    typed(mi.specTypes)[2] === Union{} && (signature = "_Noreturn " * signature)
     # What is written above a lambda inside a function is about that function's line, and is shown there.
     inside = mi.specTypes.parameters[1].name in prog.made
     comments, doc = sc.src === nothing || inside ? (String[], String[]) : leading(sc.src)
@@ -1890,7 +1891,7 @@ function broadcast!(lines, sc::Scope, i, root, dest; declaration::Bool=false)
     if own
         if !isarray(T)
             # Inside another broadcast Julia has no array type for it yet: the elements are what the function returns.
-            Ef = try widen(only(Base.code_typed_by_type(Tuple{F, (isarray(t) ? eltype(t) : t for t in types)...}; optimize=false))[2]) catch; Any end
+            Ef = try widen(typed(Tuple{F, (isarray(t) ? eltype(t) : t for t in types)...})[2]) catch; Any end
             Ef <: Number && isconcretetype(Ef) || throw(ArgumentError("`$(F.name.singletonname).(…)` gives $(Ef) for each element, and only a number can be held in an array here (line $(sc.stmtline[i]))"))
             R = shaped(Ef, bs)
         end
@@ -2277,7 +2278,7 @@ end
 # returned expression, a tuple literal, another call, or returns that disagree.
 function returnname!(prog::Program, mi::Core.MethodInstance)
     haskey(prog.returned, mi) && return prog.returned[mi]
-    ci, _ = only(Base.code_typed_by_type(mi.specTypes; optimize=false))
+    ci, _ = typed(mi.specTypes)
     name = nothing
     for (r, st) in enumerate(ci.code)
         st isa Core.ReturnNode && isdefined(st, :val) || continue
@@ -2320,7 +2321,7 @@ end
 # positional letters. The typedef is written once, when first asked for.
 function returnkind!(prog::Program, mi::Core.MethodInstance, cname::AbstractString)
     haskey(prog.kinds, mi) && return prog.kinds[mi]
-    ci, R = only(Base.code_typed_by_type(mi.specTypes; optimize=false))
+    ci, R = typed(mi.specTypes)
     R = widen(R; uniform=false)
     fallback = Kind(structname(R), fieldcnames(R))
     prog.kinds[mi] = fallback                      # against a cycle of pass-throughs
@@ -2754,7 +2755,8 @@ function rendered(sc::Scope, i, ex::Expr)
     # `trunc(x / y)` is not. `fld` takes the remainder with the divisor's sign, which is `mod`.
     # On `Float32` Julia has another method: the quotient in `Float64`, its fraction dropped (or
     # rounded down, for `fld`), and back. `div(1.0f0, 0.0f0)` is `Inf` there, and NaN in `Float64`.
-    if f in (Base.div, Base.fld) && T === Float32 && n == 2 && all(a -> valuetype(sc, a) <: Real, args)
+    # Julia 1.14 has one method for every float, `round(x / y - rem(x, y) / y)` (`onediv`).
+    if f in (Base.div, Base.fld) && T === Float32 && !onediv && n == 2 && all(a -> valuetype(sc, a) <: Real, args)
         push!(sc.headers, "math.h")
         return "(float)$(f === Base.div ? "trunc" : "floor")((double)$(operand(sc, args[1], UNARY)) / (double)$(operand(sc, args[2], UNARY)))", UNARY
     end
@@ -2762,6 +2764,7 @@ function rendered(sc::Scope, i, ex::Expr)
         push!(sc.headers, "math.h")
         x, y = string(expression(sc, args[1])), string(expression(sc, args[2]))
         left = f === Base.div ? "$(mathname(T, "fmod"))($x, $y)" : "$(modhelper!(sc.helpers, T))($x, $y)"
+        onediv && return "$(mathname(T, "rint"))($(operand(sc, args[1], MUL)) / $(operand(sc, args[2], MUL; right=true)) - $left / $(operand(sc, args[2], MUL; right=true)))", PRIMARY
         return "$(mathname(T, "rint"))(($(operand(sc, args[1], ADD)) - $left) / $(operand(sc, args[2], MUL; right=true)))", PRIMARY
     end
     f === Base.div && return op("/", MUL)
@@ -2879,8 +2882,15 @@ function rendered(sc::Scope, i, ex::Expr)
             J = valuetype(sc, args[1])
             for x in args[2:end]              # `max(a, b, c)` is `max(max(a, b), c)`
                 b = expression(sc, x)
-                J = promote_type(J, valuetype(sc, x))
                 sign = f === Base.max ? ">" : "<"
+                X = valuetype(sc, x)
+                if mixedsigns(J, X)
+                    J = Base.promote_op(f, J, X)
+                    acc = extreme(sign, acc, b, J, i)
+                    acc.kind === :choice && (acc = paren(acc))
+                    continue
+                end
+                J = promote_type(J, X)
                 same = common(acc.c, b.c) === promoted(J)
                 if same && J <: Unsigned && sizeof(J) >= 4
                     acc.c isa DataType && acc.c <: Signed && acc.kind !== :number && (acc = cast(J, acc))          # a literal is converted without a word from anyone
@@ -3635,12 +3645,12 @@ end
 # on another — is refused, naming the function and the line of each `return`, since
 # no C signature can say it.
 function returntype(mi::Core.MethodInstance; uniform::Bool=true)
-    ci, R = only(Base.code_typed_by_type(mi.specTypes; optimize=false))
+    ci, R = typed(mi.specTypes)
     R = widen(R; uniform)
     R isa Union || return R
     members = Base.uniontypes(R)
     all(M -> M isa DataType && M <: Number && isconcretetype(M), members) && return promote_type(members...)
-    lines = statementlines(mi, length(ci.code))
+    lines = statementlines(mi, ci)
     at = [(widen(valuetype_ir(ci, st.val)), lines[k]) for (k, st) in enumerate(ci.code) if st isa Core.ReturnNode && isdefined(st, :val)]
     spell(M) = isarray(M) && shape(M) !== nothing ? describe(M) : string(M)
     listed = join(("$(spell(M)) at line $l" for (M, l) in at), ", ")

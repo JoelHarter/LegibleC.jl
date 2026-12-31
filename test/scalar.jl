@@ -405,7 +405,7 @@ twosame(u::UInt32) = u == -1
 twounder(u::UInt32, k::Int32) = k < u                      # a type that holds both: `int64_t`
 twoleast(u::UInt32) = max(u, -1)
 twoover(u::UInt32, m::Int8) = u > m                        # `m` is promoted to `int`, then converted to unsigned: `(int64_t)u > m`
-twomost(u::UInt32, k::Int32) = max(u, k)                   # Julia converts both to `UInt32`, and so does the C, said out loud
+twomost(u::UInt32, k::Int32) = max(u, k)                   # Julia 1.13 converts both to `UInt32`, and so does the C, said out loud
 twoquot(a::Int32) = div(a, -1)                             # the least `Int32` by -1 fits Julia's `Int64`, and overflows C's `int`
 twofloat(n::Int32, x::Float32) = (n == x) + 2 * (n < x)    # beside a `float` an integer is exact to 2^24 only
 twobits(a::Int8, b::UInt8) = (a | b) + 1000                # `Int8(-1) | 0x03` is `0xff` in Julia and -1 in C's `int`
@@ -438,7 +438,8 @@ end
     @test occursin("bool twoabove(uint32_t u) {\n    // ", src) && occursin("return true;", src) && occursin("return false;", src)   # what the types alone decide
     @test occursin("return k < (int64_t)u;", src) && occursin("return (int64_t)u > m;", src)
     @test occursin("int64_t twoleast(uint32_t u) {", src) && occursin("return (int64_t)u;", src)
-    @test occursin("return (u > (uint32_t)k ? u : (uint32_t)k);", src)
+    # From Julia 1.14 on they are compared as the numbers they are, and only what is returned is converted.
+    @test occursin(Main.LegibleC.truemax ? "return ((int64_t)u > k ? u : (uint32_t)k);" : "return (u > (uint32_t)k ? u : (uint32_t)k);", src)
     @test occursin("return (int64_t)a / -1;", src)
     @test occursin("((double)n == x) + 2 * ((double)n < x)", src)
     @test occursin("return (uint8_t)(a | b) + 1000;", src) && occursin("return (uint8_t)~a + 1000;", src)

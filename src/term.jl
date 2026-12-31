@@ -257,3 +257,41 @@ function choice(c::Term, a::Term, b::Term, J)
     reach = a.reach === nothing || b.reach === nothing ? limits(J) : (min(a.reach[1], b.reach[1]), max(a.reach[2], b.reach[2]))
     return Term(:choice, "?", [c, a, b], J, C === nothing ? J : C, COND, reach)
 end
+
+# Two things Julia 1.14 computes in another way than the versions before it. The C does what
+# the Julia it is transpiled with does, and that is asked, not looked up by number.
+#
+# `max(-1, UInt(0))`: both were converted to one type, `UInt`, and a negative number is an error
+# there. Now the two are compared as the numbers they are, and the one taken is converted: to
+# `UInt` for `max`, which is never negative beside an unsigned number, and to `Int` for `min`.
+const truemax = Base.promote_op(min, Int8, UInt8) === Int8
+# `div(1.0f0, 0.0f0)`: `Float32` had a method of its own, a quotient in `Float64`, which gave `Inf`.
+const onediv = isnan(div(1.0f0, 0.0f0))
+
+# `max(a, b)` and `min(a, b)` of a signed and an unsigned integer, compared as `sign` says and
+# converted to `J`, each only where C would do something else. No type of C's holds a `uint64_t`
+# beside a negative number, so that one is asked for its sign first.
+function extreme(sign, a::Term, b::Term, J, i)
+    below(t) = t.reach !== nothing && t.reach[1] < 0 <= t.reach[2]
+    past(t) = !fits(t.reach, Int64)
+    test = if below(a) && past(b) || below(b) && past(a)
+        s = below(a) ? a : b
+        wins = (sign == ">") == (s === a)          # does the signed one, being larger, win?
+        zero_ = Term(:binary, wins ? ">" : "<", [s, atom("0", Int32)], Bool, Bool, REL, limits(Bool))
+        same = Term(:binary, sign, [t === s ? cast(UInt64, t) : t for t in (a, b)], Bool, Bool, REL, limits(Bool))
+        Term(:binary, wins ? "&&" : "||", [zero_, same], Bool, Bool, wins ? LAND : LOR, limits(Bool))
+    else
+        compared(sign, REL, a, b, i)
+    end
+    if test.kind !== :binary                  # the types alone decide it: `max(u, -1)` is `u`
+        t = test.text in ("true", "1") ? a : b
+        return promoted(t.c) === promoted(J) ? t : cast(J, t)
+    end
+    C = common(a.c, b.c)
+    if !(fits(a.reach, C) && fits(b.reach, C))
+        a, b = ((t.c <: Signed) == (J <: Signed) ? t : cast(J, t) for t in (a, b))
+    end
+    return Term(:choice, "?", [test, a, b], J, common(a.c, b.c), COND, limits(J))
+end
+# Is it for that one?
+mixedsigns(A, B) = truemax && (A <: Signed && B <: Unsigned || A <: Unsigned && B <: Signed)

@@ -137,6 +137,7 @@ types and how far the value can reach, and decides this in one place.
 | `n == x`, an `Int32` and a `Float32`, compared exactly | `n` is rounded to a `float`, exact to 2^24 | `(double)n == x` |
 | `k < u`, an `Int64` and a `UInt64` | `k` becomes unsigned | refused: no type holds both |
 | `max(u, k)`, a `UInt32` and an `Int32`: both converted to `UInt32` | the same | `(u > (uint32_t)k ? u : (uint32_t)k)`, said out loud since a compiler warns of the silent one |
+| the same in Julia 1.14: compared as the numbers they are, the result a `UInt32`, and an `Int32` for `min` | `u > k` is false for a negative `k` | `((int64_t)u > k ? u : (uint32_t)k)`; beside a `uint64_t`, which no type of C's holds with a negative number, the sign is asked first, `(k < 0 \|\| u > (uint64_t)k)` |
 | `max(x32, y64)` is a `Float64` | `fmaxf` would take two `float`s | the variant of the result, `maxN` |
 
 "A value can tell" is a question of reach. Every integer expression knows the
