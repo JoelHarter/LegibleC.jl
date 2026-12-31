@@ -235,7 +235,7 @@ function innerlines(mi::Core.MethodInstance, ci::Core.CodeInfo)
         for match in Base._methods_by_ftype(Tuple{T, Vararg{Any}}, -1, Base.get_world_counter())
             m = match.method
             inner = try Base.uncompressed_ast(m) catch; continue end
-            at = Int[Base.IRShow.getdebugidx(inner.debuginfo, j)[1] for j in eachindex(inner.code)]
+            at = Int[statementline(inner.debuginfo, j) for j in eachindex(inner.code)]
             lo, hi = max(m.line, made[k] + 1), maximum(at; init=Int(m.line))
             lo <= hi && push!(out, lo:hi)
         end

@@ -9,8 +9,15 @@
 #
 # Line numbers per statement come from the lowered `CodeInfo` (`Base.uncompressed_ast`),
 # whose statements match the unoptimized typed IR one for one; the typed IR from
-# `code_typed_by_type` carries no line table of its own. `Base.IRShow.getdebugidx` is
-# the accessor; it's internal, like the other reflection this project leans on.
+# `code_typed_by_type` carries no line table of its own. `Base.IRShow.buildLineInfoNode`
+# is the accessor; it's internal, like the other reflection this project leans on.
+
+# The source line of statement `k`, 0 where there is none. The first node is the statement
+# in its own function; any after it are what was inlined there.
+function statementline(info, k::Int)
+    nodes = Base.IRShow.buildLineInfoNode(info, info.def, k)
+    return isempty(nodes) ? 0 : Int(first(nodes).line)
+end
 
 # What's known about a method's source: the file's lines and the span the definition
 # occupies. `nothing` when the file can't be found (a REPL definition, say).
@@ -40,7 +47,7 @@ function Source(m::Method)
     # is its signature. It ends where its last statement is.
     if startswith(string(m.name), "#") && m.line > 1 && !occursin("->", lines[m.line]) && !occursin(r"\bfunction\b", lines[m.line]) && occursin(r"\bdo\b", lines[m.line-1])
         inner = try Base.uncompressed_ast(m) catch; nothing end
-        last = inner === nothing ? m.line : maximum((Base.IRShow.getdebugidx(inner.debuginfo, j)[1] for j in eachindex(inner.code)); init=Int(m.line))
+        last = inner === nothing ? m.line : maximum((statementline(inner.debuginfo, j) for j in eachindex(inner.code)); init=Int(m.line))
         return Source(basename(path), String.(lines), m.line - 1, last, false)
     end
     return Source(basename(path), String.(lines), m.line, last, short)
@@ -50,7 +57,7 @@ end
 function statementlines(mi::Core.MethodInstance, n::Integer)
     ci = Base.uncompressed_ast(mi.def)
     length(ci.code) == n || return zeros(Int, n)
-    lines = Int[Base.IRShow.getdebugidx(ci.debuginfo, i)[1] for i in 1:n]
+    lines = Int[statementline(ci.debuginfo, i) for i in 1:n]
     # A statement the IR gives no line — the `return true` that is all of `f() = true` —
     # belongs to the line before it, or to the definition's when it comes first.
     for k in 1:n
