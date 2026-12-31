@@ -51,12 +51,14 @@ function findchoices(sc::Scope)
         jump, join = yes + 1, no + 1
         join <= length(code) && code[join] isa Core.SlotNumber && code[join].id == s || continue
         code[jump] isa Core.GotoNode && code[jump].label == join && jump < no || continue
-        tests = [k for k in 1:yes-1 if code[k] isa Core.GotoIfNot && code[k].dest == jump + 1]
+        # A test Julia has decided and that holds, `on` in `on && a && b`, is none (`analyze!`).
+        decided(k) = k in sc.folded && code[k] isa Core.GotoIfNot && ci.ssavaluetypes[code[k].cond.id] === Core.Const(true)
+        tests = [k for k in 1:yes-1 if code[k] isa Core.GotoIfNot && code[k].dest == jump + 1 && !decided(k)]
         isempty(tests) && continue
         # One way in: nothing else comes to the second side or to where they meet.
-        any(k -> isjump(code[k]) && !(k in tests) && k != jump && aim(code[k]) in (jump + 1, join), eachindex(code)) && continue
+        any(k -> isjump(code[k]) && !(k in tests) && !decided(k) && k != jump && aim(code[k]) in (jump + 1, join), eachindex(code)) && continue
         # Nor into the first side from before it: `(a || b) && c` as a value jumps from `a` straight to `c`.
-        any(k -> isjump(code[k]) && !(tests[1] <= k <= join) && tests[1] < aim(code[k]) <= join, eachindex(code)) && continue
+        any(k -> isjump(code[k]) && !decided(k) && !(tests[1] <= k <= join) && tests[1] < aim(code[k]) <= join, eachindex(code)) && continue
         push!(found, Choice(tests[1], tests[2:end], yes, jump, no, join))
     end
     return sort(found; by=c -> c.join)
@@ -96,7 +98,7 @@ function holds(sc::Scope, c::Choice, effectful, held)
     end
     for k in [c.test+1:c.yes-1; c.jump+1:c.no-1]
         any(h -> h.test <= k <= h.join, inner) && continue
-        k in c.more && continue
+        (k in c.more || k in sc.folded || k in sc.gone) && continue
         st = code[k]
         (st === nothing || st isa GlobalRef || st isa Number) && continue
         st isa Core.SlotNumber && stable(ci, k, st.id) && continue

@@ -584,6 +584,72 @@ end
     @test occursin("bump()", src)                                                                     # a condition with an effect still runs
 end
 
+# The same where Julia knows only a part of a condition, `hot || debugging` on a constant: the
+# body runs for `hot`, and a last part that doesn't hold is no part of the C. One that does hold
+# decides it all, and what came before it still runs if it has an effect.
+const debugging = false
+const tracing = true
+raised!(v) = (v[1] += 1.0; v[1] > 2.0)
+function alarm(hot::Bool)
+    if hot || debugging
+        return 1
+    end
+    return 0
+end
+function knownfalse(a::Bool, b::Bool, x::Float64)
+    r = 0
+    if a || b || debugging; r += 1; else; r += 2; end
+    if a || (debugging && b); r += 4; end
+    if a || (b && debugging); r += 8; end
+    if a || useslow(); r += 16; end
+    if a || x isa Int64; r += 32; end
+    if a && b || !tracing; r += 64; end
+    return r + ((a || debugging) ? 128 : 256)
+end
+function knowntrue(a::Bool, b::Bool)
+    r = 0
+    if a || tracing; r += 1; else; r += 2; end
+    if tracing || a; r += 4; else; r += 8; end
+    if a || tracing || b; r += 16; else; r += 32; end
+    if a && (b || tracing); r += 64; else; r += 128; end
+    if a && (tracing || b); r += 256; else; r += 512; end
+    return r
+end
+function knownwhile(n::Int64, a::Bool)
+    k = 0
+    while k < n || debugging
+        k += 1
+        (a || debugging) && k > 3 && break
+    end
+    while a && ((debugging || k < 9) || k < 12 && n > 2)
+        k += 1
+    end
+    return k
+end
+function knowneffect(a::Bool, v::MVector{2,Float64})
+    r = 0
+    if a || (raised!(v) && debugging); r += 1; end
+    if raised!(v) || tracing; r += 2; else; r += 4; end
+    if a || sum(v .* v) > 1.0 || (raised!(v) && debugging); r += 8; else; r += 16; end
+    return r + 100.0 * v[1]
+end
+# As values: what is left of the condition is still one expression.
+function knownvalue(a::Bool, b::Bool)
+    p = (debugging || debugging) || (a || b)       # one unnamed variable stored in the next
+    q = tracing && a && b
+    s = (a && tracing) && (debugging || b)
+    r = 1 + ((tracing && a) ? 2 : 4)
+    return r + (p ? 8 : 0) + (q ? 16 : 0) + (s ? 32 : 0)
+end
+@testset "decided part" begin
+    B = (false, true)
+    check("decidedpart", [[Case(alarm, a) for a in B]; [Case(knownfalse, a, b, 1.5) for a in B for b in B]; [Case(knowntrue, a, b) for a in B for b in B];
+                          [Case(knownwhile, n, a) for n in (0, 2, 5) for a in B]; [Case(knowneffect, a, MVector(x, 0.0)) for a in B for x in (0.0, 1.5)];
+                          [Case(knownvalue, a, b) for a in B for b in B]])
+    src = replace(csource("decidedparttext", alarm, knownvalue), r" *//.*\n" => "")
+    @test occursin("if (hot) {\n        return 1;", src) && occursin("bool q = a && b;", src) && occursin("(a ? 2 : 4)", src)
+end
+
 # A part of a condition that needs lines of its own, array work say, where a failed test must get
 # somewhere the nested form can't take it: an `else`, or out of a `while`. It is worked out into a
 # truth value first, part by part in Julia's order and stopping where Julia stops; in a `while`

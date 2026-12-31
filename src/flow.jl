@@ -215,6 +215,11 @@ function homes(sc::Scope)
     for (i, st) in enumerate(ci.code), s in union(slotreads(st), slotwrites(st))
         push!(get!(refs, s, Int[]), i)
     end
+    # A variable another name stands for (`sc.alias`) is read where that name is used.
+    for (r, V) in sc.alias
+        while V isa Core.SSAValue && haskey(sc.alias, V.id); V = sc.alias[V.id]; end
+        V isa Core.SSAValue && ci.code[V.id] isa Core.SlotNumber && append!(get!(refs, ci.code[V.id].id, Int[]), (u for u in eachindex(ci.code) if uses(ci.code[u], r)))
+    end
     home = Dict{Int, Int}()
     for (s, at) in refs
         s > ci.nargs && !(s in sc.hidden) || continue
@@ -667,7 +672,7 @@ function tests(sc::Scope, i::Int; hi::Int=length(sc.ci.code), loops=(), loop::Bo
         for k in from:upto
             (haskey(sc.fors, k) || haskey(sc.whiles, k)) && return 0
             any(F -> F.start <= k < F.bodylo || F.next <= k < F.exit || k in F.machinery, values(sc.fors)) && return 0
-            code[k] isa Core.GotoIfNot && fits(k) && return expressionlike(sc, from:k-1) ? k : 0
+            code[k] isa Core.GotoIfNot && !(k in sc.folded) && fits(k) && return expressionlike(sc, from:k-1) ? k : 0
         end
         return 0
     end
@@ -837,7 +842,7 @@ end
 function opposite(sc::Scope, conds, op)
     flipped = Dict(Base.:(==) => :!=, Base.:!= => :(==), Base.:< => :>=, Base.:<= => :>, Base.:> => :<=, Base.:>= => :<)
     x = conds[1][1]
-    if length(conds) == 1 && !conds[1][2] && x isa Core.SSAValue && x.id in sc.inlined && !haskey(sc.choices, x.id)
+    if length(conds) == 1 && !conds[1][2] && x isa Core.SSAValue && x.id in sc.inlined && !haskey(sc.choices, x.id) && sc.ci.code[x.id] isa Expr
         st = sc.ci.code[x.id]
         f = callee_or_nothing(sc.ci, st.args[1])
         if haskey(flipped, f) && length(st.args) == 3 && all(a -> valuetype(sc, a) <: Number, st.args[2:3]) &&
@@ -853,6 +858,8 @@ end
 # A condition from its pieces, joined by `&&` or `||`.
 function condition(sc::Scope, conds, op)
     prec = op == "&&" ? 5 : 4
+    # A part Julia knows doesn't hold (`analyze!`) is nothing in an `||`, unless it is all there is.
+    op == "||" && any(c -> c[1] !== false, conds) && (conds = filter(c -> c[1] !== false, conds))
     parts = String[]
     for (x, negated) in conds
         t = expression(sc, x)
