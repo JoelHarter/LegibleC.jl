@@ -127,7 +127,7 @@ function called!(sc::Scope, i, fv, texts, types; lines=nothing)
     ci = sc.ci
     F = functiontype(sc, fv)
     # A call: the texts stand in as variables of Julia's own, and the call is a statement like any other.
-    R = try only(Base.code_typed_by_type(Tuple{F, types...}; optimize=false))[2] catch; Any end
+    R = try typed(Tuple{F, types...})[2] catch; Any end
     slots = Any[standin!(sc, t, T) for (t, T) in zip(texts, types)]
     ex = fieldcount(F) > 0 ? Expr(:call, Called{F}(), fv, slots...) : Expr(:call, fv, slots...)
     return synthetic(sc, i, ex, R; lines)
@@ -182,7 +182,7 @@ function inlined(sc::Scope, F::Type, captures, texts, types)
     prog = sc.prog
     lines = String[]
     try
-        ci, R = only(Base.code_typed_by_type(mi.specTypes; optimize=false))
+        ci, R = typed(mi.specTypes)
         R === Union{} && return nothing
         sub = ready("", mi, argtypes(mi), prog, returntype(mi), sc.limit, false, nothing)
         length(sub.ci.slotnames) == length(texts) + 1 || return nothing        # a variable of its own: a body of several lines

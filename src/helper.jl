@@ -421,9 +421,13 @@ function numberhelper!(helpers::Dict{String, String}, op::Symbol)
     stop(what) = ["    fprintf(stderr, \"$what\\n\");", "    abort();"]
     if op === :binomial
         g = integerhelper!(helpers, :gcd, Int64)
+        overflow = stop("OverflowError: binomial doesn't fit 64 bits")
+        # Julia 1.14 looks before it negates `n`. Before that the least number wrapped, and gave 0.
+        negated = binomial(typemin(Int64), 1) == 0 ? ["    n = -n + k - 1;"] :
+                  vcat(["    if (k == 1) {", "        return n;", "    }", "    if (n < k - 1 - INT64_MAX) {"], "    " .* overflow, ["    }", "    n = k - 1 - n;"])
         params = ["int64_t n", "int64_t k"]
         body = vcat(["if (k < 0) {", "    return 0;", "}", "int64_t sign = 1;",
-                     "if (n < 0) {", "    n = -n + k - 1;", "    sign = k % 2 != 0 ? -1 : 1;", "}",
+                     "if (n < 0) {", negated..., "    sign = k % 2 != 0 ? -1 : 1;", "}",
                      "if (k > n) {", "    return 0;", "}",
                      "if (k > n / 2) {", "    k = n - k;", "}",
                      "int64_t x = 1;",
@@ -432,7 +436,7 @@ function numberhelper!(helpers::Dict{String, String}, op::Symbol)
                      "    int64_t d = $g(m, r);          // x * m / r, dividing first so that only the answer can overflow",
                      "    x /= r / d;",
                      "    m /= d;",
-                     "    if (x > INT64_MAX / m) {"], "    " .* stop("OverflowError: binomial doesn't fit 64 bits"), ["    }", "    x *= m;", "}", "return sign * x;"])
+                     "    if (x > INT64_MAX / m) {"], "    " .* overflow, ["    }", "    x *= m;", "}", "return sign * x;"])
         doc = ["how many ways to choose k of n, by the product n * (n - 1) * ... / k!, dividing as it goes", "returns binomial(n, k)"]
     elseif op === :invmod
         params = ["int64_t n", "int64_t m"]
@@ -1456,14 +1460,16 @@ function broadcasthelper!(helpers::Dict{String, String}, op::Symbol, cfn, types,
         argnames = inputs(types)
         idx, pairs = loopindices(extents(R); taken=argnames)
         accesses = [access(T, n, idx) for (T, n) in zip(types, argnames)]
+        elements = [T <: AbstractArray ? eltype(T) : T for T in types]
         expr = cfn isa String ? "$cfn($(join(accesses, ", ")))" :
                cfn isa Integer ? powexpr(helpers, accesses[1], cfn, eltype(R)) :
                cfn == :neg ? "-" * accesses[1] :
                cfn == :not ? "!" * accesses[1] :
                cfn == :ifelse ? "$(accesses[1]) ? $(accesses[2]) : $(accesses[3])" :
                cfn in (:maxN, :minN) ? "$(nanhelper!(helpers, cfn === :maxN ? :max : :min, eltype(R)))($(join(accesses, ", ")))" :
+               cfn in (:greater, :lesser) && mixedsigns(elements...) ? string(extreme(cfn === :greater ? ">" : "<", (atom(a, E) for (a, E) in zip(accesses, elements))..., eltype(R), 0)) :
                cfn in (:greater, :lesser) ? "$(accesses[1]) $(cfn === :greater ? ">" : "<") $(accesses[2]) ? $(accesses[1]) : $(accesses[2])" :
-               cfn == :div && all(T -> (T <: AbstractArray ? eltype(T) : T) <: Integer, types) ?
+               cfn == :div && all(E -> E <: Integer, elements) ?
                    "($(ctype(eltype(R))))$(accesses[1]) / ($(ctype(eltype(R))))$(accesses[2])" :
                join(accesses, " " * csymbol[cfn] * " ")
         body = nest(pairs, ["$(access(R, "out", idx)) = $expr;"])

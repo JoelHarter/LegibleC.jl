@@ -12,11 +12,16 @@
 # `code_typed_by_type` carries no line table of its own. `Base.IRShow.buildLineInfoNode`
 # is the accessor; it's internal, like the other reflection this project leans on.
 
-# The source line of statement `k`, 0 where there is none. The first node is the statement
-# in its own function; any after it are what was inlined there.
-function statementline(info, k::Int)
-    nodes = Base.IRShow.buildLineInfoNode(info, info.def, k)
-    return isempty(nodes) ? 0 : Int(first(nodes).line)
+# The source line of statement `k` of the method `m`, 0 where there is none. A statement that
+# came out of a macro has a place for each: where the macro was called, and where what it gave
+# was written, the innermost last. A docstring is a macro around the whole function, called above
+# it, and what `@assert` gives is written in Julia's own files. The line is the innermost place
+# that is in the file of the method and not above it.
+function statementline(m::Method, info, k::Int)
+    places = Base.IRShow.buildLineInfoNode(info, info.def, k)
+    isempty(places) && return 0
+    inside = findlast(p -> p.file === m.file && p.line >= m.line, places)
+    return Int(places[something(inside, 1)].line)
 end
 
 # What's known about a method's source: the file's lines and the span the definition
@@ -47,23 +52,24 @@ function Source(m::Method)
     # is its signature. It ends where its last statement is.
     if startswith(string(m.name), "#") && m.line > 1 && !occursin("->", lines[m.line]) && !occursin(r"\bfunction\b", lines[m.line]) && occursin(r"\bdo\b", lines[m.line-1])
         inner = try Base.uncompressed_ast(m) catch; nothing end
-        last = inner === nothing ? m.line : maximum((statementline(inner.debuginfo, j) for j in eachindex(inner.code)); init=Int(m.line))
+        last = inner === nothing ? m.line : maximum((statementline(m, inner.debuginfo, j) for j in eachindex(inner.code)); init=Int(m.line))
         return Source(basename(path), String.(lines), m.line - 1, last, false)
     end
     return Source(basename(path), String.(lines), m.line, last, short)
 end
 
 # The source line of each IR statement, 0 where there is none.
-function statementlines(mi::Core.MethodInstance, n::Integer)
+function statementlines(mi::Core.MethodInstance, typed::Core.CodeInfo)
     ci = Base.uncompressed_ast(mi.def)
-    length(ci.code) == n || return zeros(Int, n)
-    lines = Int[statementline(ci.debuginfo, i) for i in 1:n]
+    (; from, n) = origin(typed)
+    length(ci.code) == n || return zeros(Int, length(from))
+    lines = Int[statementline(mi.def, ci.debuginfo, i) for i in 1:n]
     # A statement the IR gives no line — the `return true` that is all of `f() = true` —
     # belongs to the line before it, or to the definition's when it comes first.
     for k in 1:n
         lines[k] > 0 || (lines[k] = k == 1 ? mi.def.line : lines[k-1])
     end
-    return lines
+    return lines[from]
 end
 
 """

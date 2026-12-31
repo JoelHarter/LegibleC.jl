@@ -1164,6 +1164,7 @@ function duplicates(sc::Scope, u, use::Expr, i)
     f === Base.mod && T <: Integer && return true
     f === Base.rem && T <: Signed && return use.args[3] == Core.SSAValue(i)      # the divisor is asked whether it is -1, and then divides
     f in (Base.max, Base.min) && T <: Integer && return true
+    onediv && f in (Base.div, Base.fld) && T <: AbstractFloat && return true
     f === Base.minmax && return true                  # each argument is written in the minimum and in the maximum
     f === Base.evalpoly && return use.args[2] == Core.SSAValue(i)        # `x` is written once for each coefficient but the first
     # `A[k]` on a matrix writes `k` once for each dimension (`linear`).
@@ -1250,7 +1251,7 @@ end
 function effects!(prog::Program, mi::Core.MethodInstance)
     haskey(prog.effects, mi) && return prog.effects[mi]
     prog.effects[mi] = Set{Symbol}()
-    ci = canonical!(only(Base.code_typed_by_type(mi.specTypes; optimize=false))[1])
+    ci = canonical!(typed(mi.specTypes)[1])
     rawtype(t) = t isa Core.Const ? typeof(t.val) : t isa Core.PartialStruct ? t.typ : t
     argtype(a) = a isa GlobalRef ? typeof(getfield(a.mod, a.name)) : rawtype(valuetype_ir(ci, a))
     found = Set{Symbol}()
