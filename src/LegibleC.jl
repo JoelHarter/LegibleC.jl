@@ -3,6 +3,12 @@
 # that a user's own `shape` or `index` is a different name from the transpiler's.
 module LegibleC
 
+# The transpiler's own code is run without type inference. On Julia 1.13.4 to 1.13.6, inferring
+# it does not finish in minutes (JuliaLang/julia#65055), and on any version the first call is
+# sooner without. The functions being transpiled are inferred as ever: they are in modules of
+# their own, and so is the Julia written here to be transpiled (`Power`, in `power.jl`).
+Base.Experimental.@compiler_options compile=min infer=false
+
 using StaticArrays
 using LinearAlgebra
 using Printf

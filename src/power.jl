@@ -9,6 +9,11 @@
 #
 # The order of the products is that of Julia's own `power_by_squaring`, so the rounding is too.
 
+# In a module of its own, since it is transpiled and so has to be inferred, which the rest of
+# the transpiler is not (`LegibleC.jl`).
+module Power
+Base.Experimental.@compiler_options infer=true
+
 # `x^n` for `n` not below zero.
 function powi(x, n::Int64)
     n == 0 && return one(x)
@@ -55,6 +60,9 @@ function powinv(x, n::Int64)
     end
     return y
 end
+
+end # module Power
+using .Power: powi, powinv
 
 # The program a table of helpers belongs to: a helper written by translating Julia needs the
 # whole program, and most helper generators are handed the table alone.
